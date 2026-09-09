@@ -1,0 +1,34 @@
+defaults:
+  - rotate/_base_
+  - _self_ # values from this file override the values from the base file
+
+# Fully recurrent ROTATE (S5 ego, teammates and BRs) on partially observable LBF (fov=2).
+# Hyperparameters are set independently of lbf.yaml.
+TIMESTEPS_PER_ITER_PARTNER: 1e7 # per iter of open-ended training, divided between conf-br and conf-ego and between all partner seeds
+TIMESTEPS_PER_ITER_EGO: 2e6
+NUM_OPEN_ENDED_ITERS: 30
+LAMBDA_1: 4.0 # weight on the BR return from XP term in the perstep regret loss
+LAMBDA_2: 4.0 # weight on the BR return from SP term in the perstep regret loss
+LR: 0.0001
+CLIP_EPS: 0.1
+ENT_COEF: 0.01
+ANNEAL_LR: true
+PARTNER_ACTOR_TYPE: s5 # confederate uses S5ActorWithDoubleCriticPolicy, BR uses S5ActorCriticPolicy
+# Top-level S5 sizes so the confederate/BR nets use the intended smaller architecture
+# (the initializers/policies read these via config.get(...); without them conf/BR default to 128/128/1024)
+S5_D_MODEL: 64
+S5_SSM_SIZE: 64
+S5_ACTOR_CRITIC_HIDDEN_DIM: 256
+FC_N_LAYERS: 3
+EGO_ARGS:
+  LR: 5e-5
+  ENT_COEF: 1e-4
+  CLIP_EPS: 0.1
+  ANNEAL_LR: false
+  UPDATE_EPOCHS: 10
+  # Ego network size matches the confederate/BR size above, so that the recurrent and
+  # grounded-belief arms have the same capacity.
+  S5_D_MODEL: 64
+  S5_SSM_SIZE: 64
+  S5_ACTOR_CRITIC_HIDDEN_DIM: 256
+  FC_N_LAYERS: 3

@@ -16,7 +16,7 @@ from flax.training.train_state import TrainState
 from agents.population_interface import AgentPopulation
 from agents.initialize_agents import initialize_s5_agent
 from agents.agent_interface import ActorWithDoubleCriticPolicy, MLPActorCriticPolicy, S5ActorCriticPolicy
-from common.plot_utils import get_stats, get_metric_names
+from common.plot_utils import get_metric_names
 from common.save_load_utils import save_train_run
 from common.run_episodes import run_episodes
 from marl.ppo_utils import Transition, unbatchify, _create_minibatches
@@ -38,13 +38,14 @@ class ResetTransition(NamedTuple):
     conf_hstate: jnp.ndarray
     partner_hstate: jnp.ndarray
 
-def train_regret_maximizing_partners(config, env, 
-                                     ego_params, ego_policy, 
-                                     conf_params, conf_policy, 
-                                     br_params, br_policy, partner_rng):
+def train_regret_maximizing_partners(config, env,
+                                     ego_params, ego_policy,
+                                     conf_params, conf_policy,
+                                     br_params, br_policy, partner_rng,
+                                     logger=None, progress_callback=None):
     '''
     Train regret-maximizing confederate/best-response pairs using the given ego agent policy and IPPO.
-    Return model checkpoints and metrics. 
+    Return model checkpoints and metrics.
     '''
     def make_regret_maximizing_partner_train(config):
         num_agents = env.num_agents
@@ -743,33 +744,37 @@ def train_regret_maximizing_partners(config, env,
                  br_pg_loss_sp, br_pg_loss_mp2, 
                  br_entropy_sp, br_entropy_mp2) = br_losses[1]
                 
-                # Metrics
-                metric = traj_batch_xp.info
+                # Metrics — scalarize to minimize memory carried between compiled iterations
+                def mask_and_mean(x, mask):
+                    return jnp.where(mask, x, 0).sum() / jnp.maximum(1, mask.sum())
+
+                mask = traj_batch_xp.info.get("returned_episode", jnp.ones_like(traj_batch_xp.reward))
+                metric = jax.tree.map(lambda x: mask_and_mean(x, mask), traj_batch_xp.info)
                 metric["update_steps"] = update_steps
-                metric["value_loss_conf_against_ego"] = conf_value_loss_xp
-                metric["value_loss_conf_against_br_sp"] = conf_value_loss_sp
-                metric["value_loss_conf_against_br_mp2"] = conf_value_loss_mp2
+                metric["value_loss_conf_against_ego"] = conf_value_loss_xp.mean()
+                metric["value_loss_conf_against_br_sp"] = conf_value_loss_sp.mean()
+                metric["value_loss_conf_against_br_mp2"] = conf_value_loss_mp2.mean()
 
-                metric["pg_loss_conf_against_ego"] = conf_pg_loss_xp
-                metric["pg_loss_conf_against_br_sp"] = conf_pg_loss_sp
-                metric["pg_loss_conf_against_br_mp2"] = conf_pg_loss_mp2
+                metric["pg_loss_conf_against_ego"] = conf_pg_loss_xp.mean()
+                metric["pg_loss_conf_against_br_sp"] = conf_pg_loss_sp.mean()
+                metric["pg_loss_conf_against_br_mp2"] = conf_pg_loss_mp2.mean()
 
-                metric["entropy_conf_against_ego"] = conf_entropy_xp
-                metric["entropy_conf_against_br_sp"] = conf_entropy_sp
-                metric["entropy_conf_against_br_mp2"] = conf_entropy_mp2
-                
+                metric["entropy_conf_against_ego"] = conf_entropy_xp.mean()
+                metric["entropy_conf_against_br_sp"] = conf_entropy_sp.mean()
+                metric["entropy_conf_against_br_mp2"] = conf_entropy_mp2.mean()
+
                 metric["average_rewards_ego"] = jnp.mean(traj_batch_xp.reward)
                 metric["average_rewards_br_sp"] = jnp.mean(traj_batch_sp_br.reward)
                 metric["average_rewards_br_mp2"] = jnp.mean(traj_batch_mp2_br.reward)
 
-                metric["value_loss_br_sp"] = br_value_loss_sp
-                metric["value_loss_br_mp2"] = br_value_loss_mp2
+                metric["value_loss_br_sp"] = br_value_loss_sp.mean()
+                metric["value_loss_br_mp2"] = br_value_loss_mp2.mean()
 
-                metric["pg_loss_br_sp"] = br_pg_loss_sp
-                metric["pg_loss_br_mp2"] = br_pg_loss_mp2
+                metric["pg_loss_br_sp"] = br_pg_loss_sp.mean()
+                metric["pg_loss_br_mp2"] = br_pg_loss_mp2.mean()
 
-                metric["entropy_loss_br_sp"] = br_entropy_sp
-                metric["entropy_loss_br_mp2"] = br_entropy_mp2
+                metric["entropy_loss_br_sp"] = br_entropy_sp.mean()
+                metric["entropy_loss_br_mp2"] = br_entropy_mp2.mean()
 
                 new_update_runner_state = (
                     train_state_conf, train_state_br, 
@@ -1141,47 +1146,54 @@ def log_metrics(config, logger, outs, metric_names: tuple):
     num_seeds, num_open_ended_iters, _, num_ego_updates = ego_metrics["returned_episode_returns"].shape[:4]
     num_partner_updates = teammate_metrics["returned_episode_returns"].shape[3]
 
-    ### Process/extract PAIRED-specific losses    
-    # WARNING: the losses for the MP2 rollouts are not included in the metrics.
+    ### Process/extract PAIRED-specific losses
     # Conf vs ego, conf vs br, br losses
-    # shape (num_seeds, num_open_ended_iters, num_partner_seeds, num_updates, num_eval_episodes, num_agents_per_env)
-    teammate_mean_dims = (0, 2, 4, 5)
-    avg_teammate_sp_returns = np.asarray(teammate_metrics["eval_ep_last_info_br"]["returned_episode_returns"]).mean(axis=teammate_mean_dims)
-    avg_teammate_xp_returns = np.asarray(teammate_metrics["eval_ep_last_info_ego"]["returned_episode_returns"]).mean(axis=teammate_mean_dims)
+    # eval metrics: shape (num_seeds, num_open_ended_iters, num_partner_seeds, num_updates, num_eval_episodes, num_agents_per_env)
+    eval_mean_dims = (0, 2, 4, 5)
+    # training metrics: shape (num_seeds, num_open_ended_iters, num_partner_seeds, num_partner_updates) — scalarized per step
+    loss_mean_dims = (0, 2)
+    avg_teammate_sp_returns = np.asarray(teammate_metrics["eval_ep_last_info_br"]["returned_episode_returns"]).mean(axis=eval_mean_dims)
+    avg_teammate_xp_returns = np.asarray(teammate_metrics["eval_ep_last_info_ego"]["returned_episode_returns"]).mean(axis=eval_mean_dims)
 
-    #  shape (num_open_ended_iters, num_partner_seeds, num_partner_updates, update_epochs, num_minibatches)
-    avg_value_losses_teammate_against_ego = np.asarray(teammate_metrics["value_loss_conf_against_ego"]).mean(axis=teammate_mean_dims)
-    avg_value_losses_teammate_against_br = np.asarray(teammate_metrics["value_loss_conf_against_br_sp"]).mean(axis=teammate_mean_dims) 
-    avg_value_losses_br = np.asarray(teammate_metrics["value_loss_br_sp"]).mean(axis=teammate_mean_dims)
-    
-    # conf losses 
-    avg_actor_losses_teammate_against_ego = np.asarray(teammate_metrics["pg_loss_conf_against_ego"]).mean(axis=teammate_mean_dims) 
-    avg_actor_losses_teammate_against_br = np.asarray(teammate_metrics["pg_loss_conf_against_br_sp"]).mean(axis=teammate_mean_dims)
-    avg_actor_losses_br = np.asarray(teammate_metrics["pg_loss_br_sp"]).mean(axis=teammate_mean_dims)
-    
-    avg_entropy_losses_teammate_against_ego = np.asarray(teammate_metrics["entropy_conf_against_ego"]).mean(axis=teammate_mean_dims)
-    avg_entropy_losses_teammate_against_br = np.asarray(teammate_metrics["entropy_conf_against_br_sp"]).mean(axis=teammate_mean_dims)
-    avg_entropy_losses_br = np.asarray(teammate_metrics["entropy_loss_br_sp"]).mean(axis=teammate_mean_dims)
-    
+    avg_value_losses_teammate_against_ego = np.asarray(teammate_metrics["value_loss_conf_against_ego"]).mean(axis=loss_mean_dims)
+    avg_value_losses_teammate_against_br = np.asarray(teammate_metrics["value_loss_conf_against_br_sp"]).mean(axis=loss_mean_dims)
+    avg_value_losses_br = np.asarray(teammate_metrics["value_loss_br_sp"]).mean(axis=loss_mean_dims)
+
+    # conf losses
+    avg_actor_losses_teammate_against_ego = np.asarray(teammate_metrics["pg_loss_conf_against_ego"]).mean(axis=loss_mean_dims)
+    avg_actor_losses_teammate_against_br = np.asarray(teammate_metrics["pg_loss_conf_against_br_sp"]).mean(axis=loss_mean_dims)
+    avg_actor_losses_br = np.asarray(teammate_metrics["pg_loss_br_sp"]).mean(axis=loss_mean_dims)
+
+    avg_entropy_losses_teammate_against_ego = np.asarray(teammate_metrics["entropy_conf_against_ego"]).mean(axis=loss_mean_dims)
+    avg_entropy_losses_teammate_against_br = np.asarray(teammate_metrics["entropy_conf_against_br_sp"]).mean(axis=loss_mean_dims)
+    avg_entropy_losses_br = np.asarray(teammate_metrics["entropy_loss_br_sp"]).mean(axis=loss_mean_dims)
+
     # shape (num_seeds, num_open_ended_iters, num_partner_seeds, num_partner_updates)
-    avg_rewards_teammate_against_br = np.asarray(teammate_metrics["average_rewards_br_sp"]).mean(axis=(0, 2))
-    avg_rewards_teammate_against_ego = np.asarray(teammate_metrics["average_rewards_ego"]).mean(axis=(0, 2))
+    avg_rewards_teammate_against_br = np.asarray(teammate_metrics["average_rewards_br_sp"]).mean(axis=loss_mean_dims)
+    avg_rewards_teammate_against_ego = np.asarray(teammate_metrics["average_rewards_ego"]).mean(axis=loss_mean_dims)
     
     # Process ego-specific metrics
     # shape (num_seeds, num_open_ended_iters, num_ego_seeds, num_ego_updates, num_partners, num_eval_episodes, num_agents_per_env)
     avg_ego_returns = np.asarray(ego_metrics["eval_ep_last_info"]["returned_episode_returns"]).mean(axis=(0, 2, 4, 5, 6))
-    # shape (num_seeds, num_open_ended_iters, num_ego_seeds, num_ego_updates, update_epochs, num_minibatches)
-    avg_ego_value_losses = np.asarray(ego_metrics["value_loss"]).mean(axis=(0, 2, 4, 5))
-    avg_ego_actor_losses = np.asarray(ego_metrics["actor_loss"]).mean(axis=(0, 2, 4, 5))
-    avg_ego_entropy_losses = np.asarray(ego_metrics["entropy_loss"]).mean(axis=(0, 2, 4, 5))
-    avg_ego_grad_norms = np.asarray(ego_metrics["avg_grad_norm"]).mean(axis=(0, 2, 4, 5))
-    # extract teammate-vs-ego stats 
-    teammate_stats = get_stats(teammate_metrics, metric_names) # shape (num_seeds, num_open_ended_iters, num_partner_seeds, num_partner_updates, 2)
-    teammate_stat_means = jax.tree.map(lambda x: np.mean(x, axis=(0, 2))[..., 0], teammate_stats) # shape (num_open_ended_iters, num_partner_updates)
-    
-    # extract ego stats
-    ego_stats = get_stats(ego_metrics, metric_names) # shape (num_seeds, num_open_ended_iters, num_ego_seeds, num_ego_updates, 2)
-    ego_stat_means = jax.tree.map(lambda x: np.mean(x, axis=(0, 2))[..., 0], ego_stats) # shape (num_open_ended_iters, num_ego_updates)
+    # shape (num_seeds, num_open_ended_iters, num_ego_seeds, num_ego_updates) — scalarized per step
+    avg_ego_value_losses = np.asarray(ego_metrics["value_loss"]).mean(axis=loss_mean_dims)
+    avg_ego_actor_losses = np.asarray(ego_metrics["actor_loss"]).mean(axis=loss_mean_dims)
+    avg_ego_entropy_losses = np.asarray(ego_metrics["entropy_loss"]).mean(axis=loss_mean_dims)
+    avg_ego_grad_norms = np.asarray(ego_metrics["avg_grad_norm"]).mean(axis=loss_mean_dims)
+
+    # extract teammate-vs-ego stats (scalarized per step, so average directly across seed/pop dims)
+    teammate_stat_means = {
+        stat_name: np.mean(np.asarray(teammate_metrics[stat_name]), axis=loss_mean_dims)
+        for stat_name in metric_names
+        if stat_name in teammate_metrics
+    }  # shape (num_open_ended_iters, num_partner_updates)
+
+    # extract ego stats (scalarized per step, so average directly across seed/ego-seed dims)
+    ego_stat_means = {
+        stat_name: np.mean(np.asarray(ego_metrics[stat_name]), axis=loss_mean_dims)
+        for stat_name in metric_names
+        if stat_name in ego_metrics
+    }  # shape (num_open_ended_iters, num_ego_updates)
 
     for iter_idx in range(num_open_ended_iters):        
         # Log all partner metrics
@@ -1190,30 +1202,30 @@ def log_metrics(config, logger, outs, metric_names: tuple):
             
             # Log standard partner stats from get_stats
             for stat_name, stat_data in teammate_stat_means.items():
-                logger.log_item(f"Train/Conf-Against-Ego_{stat_name}", stat_data[iter_idx, step], train_step=global_step)
+                logger.log_item(f"Train/ConfEgo/{stat_name}", stat_data[iter_idx, step], train_step=global_step)
             
             # Log paired-specific metrics
             # Eval metrics
-            logger.log_item("Eval/ConfReturn-Against-Ego", avg_teammate_xp_returns[iter_idx][step], train_step=global_step)
-            logger.log_item("Eval/ConfReturn-Against-BR-SP", avg_teammate_sp_returns[iter_idx][step], train_step=global_step)
+            logger.log_item("Eval/ConfEgoReturn", avg_teammate_xp_returns[iter_idx][step], train_step=global_step)
+            logger.log_item("Eval/ConfBRReturn", avg_teammate_sp_returns[iter_idx][step], train_step=global_step)
             logger.log_item("Eval/EgoRegret", avg_teammate_sp_returns[iter_idx][step] - avg_teammate_xp_returns[iter_idx][step], train_step=global_step)
             # Confederate losses
-            logger.log_item("Losses/ConfValLoss-Against-Ego", avg_value_losses_teammate_against_ego[iter_idx][step], train_step=global_step)
-            logger.log_item("Losses/ConfActorLoss-Against-Ego", avg_actor_losses_teammate_against_ego[iter_idx][step], train_step=global_step)
-            logger.log_item("Losses/ConfEntropy-Against-Ego", avg_entropy_losses_teammate_against_ego[iter_idx][step], train_step=global_step)
+            logger.log_item("Losses/ConfEgoValLoss", avg_value_losses_teammate_against_ego[iter_idx][step], train_step=global_step)
+            logger.log_item("Losses/ConfEgoActorLoss", avg_actor_losses_teammate_against_ego[iter_idx][step], train_step=global_step)
+            logger.log_item("Losses/ConfEgoEntropy", avg_entropy_losses_teammate_against_ego[iter_idx][step], train_step=global_step)
             
-            logger.log_item("Losses/ConfValLoss-Against-BR-SP", avg_value_losses_teammate_against_br[iter_idx][step], train_step=global_step)
-            logger.log_item("Losses/ConfActorLoss-Against-BR-SP", avg_actor_losses_teammate_against_br[iter_idx][step], train_step=global_step)
-            logger.log_item("Losses/ConfEntropy-Against-BR-SP", avg_entropy_losses_teammate_against_br[iter_idx][step], train_step=global_step)
+            logger.log_item("Losses/ConfBRValLoss", avg_value_losses_teammate_against_br[iter_idx][step], train_step=global_step)
+            logger.log_item("Losses/ConfBRActorLoss", avg_actor_losses_teammate_against_br[iter_idx][step], train_step=global_step)
+            logger.log_item("Losses/ConfBREntropy", avg_entropy_losses_teammate_against_br[iter_idx][step], train_step=global_step)
             
             # Best response losses
-            logger.log_item("Losses/BRValLoss-SP", avg_value_losses_br[iter_idx][step], train_step=global_step)
-            logger.log_item("Losses/BRActorLoss-SP", avg_actor_losses_br[iter_idx][step], train_step=global_step)
-            logger.log_item("Losses/BREntropyLoss-SP", avg_entropy_losses_br[iter_idx][step], train_step=global_step)
+            logger.log_item("Losses/BRValLoss", avg_value_losses_br[iter_idx][step], train_step=global_step)
+            logger.log_item("Losses/BRActorLoss", avg_actor_losses_br[iter_idx][step], train_step=global_step)
+            logger.log_item("Losses/BREntropyLoss", avg_entropy_losses_br[iter_idx][step], train_step=global_step)
         
             # Rewards
             logger.log_item("Losses/AvgConfEgoRewards", avg_rewards_teammate_against_ego[iter_idx][step], train_step=global_step)
-            logger.log_item("Losses/AvgConfBRRewards-SP", avg_rewards_teammate_against_br[iter_idx][step], train_step=global_step)
+            logger.log_item("Losses/AvgConfBRRewards", avg_rewards_teammate_against_br[iter_idx][step], train_step=global_step)
 
         ### Ego metrics processing
         for step in range(num_ego_updates):
@@ -1224,7 +1236,7 @@ def log_metrics(config, logger, outs, metric_names: tuple):
                 logger.log_item(f"Train/Ego_{stat_name}", stat_data[iter_idx, step], train_step=global_step)
 
             # Ego eval metrics
-            logger.log_item("Eval/EgoReturn-Against-Conf", avg_ego_returns[iter_idx][step], train_step=global_step)
+            logger.log_item("Eval/EgoConfReturn", avg_ego_returns[iter_idx][step], train_step=global_step)
 
             # Ego agent losses
             logger.log_item("Losses/EgoValueLoss", avg_ego_value_losses[iter_idx][step], train_step=global_step)
@@ -1233,12 +1245,13 @@ def log_metrics(config, logger, outs, metric_names: tuple):
             logger.log_item("Losses/EgoGradNorm", avg_ego_grad_norms[iter_idx][step], train_step=global_step)
     logger.commit()
 
-    # Saving artifacts
+    # Saving artifacts — exclude BR checkpoints to minimize disk usage
     savedir = hydra.core.hydra_config.HydraConfig.get().runtime.output_dir
-    out_savepath = save_train_run(outs, savedir, savename="saved_train_run")
+    teammate_outs_save = {k: v for k, v in teammate_outs.items() if k not in ("checkpoints_br", "checkpoints_conf")}
+    out_savepath = save_train_run((teammate_outs_save, ego_outs), savedir, savename="saved_train_run")
     if config["logger"]["log_train_out"]:
         logger.log_artifact(name="saved_train_run", path=out_savepath, type_name="train_run")
-    
+
     # Cleanup locally logged out file
     if not config["local_logger"]["save_train_out"]:
         shutil.rmtree(out_savepath)

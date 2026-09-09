@@ -1,13 +1,13 @@
 training_state
 figures/
-figures/*
+notebooks/
 
 results*/
-results*/*
-eval_teammates/
-eval_teammates/*
+results*/
+eval_teammates
+heldout_br
+wandb/
 .vscode/
-.vscode/*
 
 # pycache
 **/__pycache__/

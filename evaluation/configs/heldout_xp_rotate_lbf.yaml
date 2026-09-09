@@ -1,0 +1,63 @@
+# Cross-play (XP) matrix for a ROTATE LBF run: 30 teammates (confederates) as
+# the row set x 30 aligned best-responses (BRs) as the column set, for seed 0.
+#
+# Self-contained on purpose: it does NOT include global_heldout_settings.yaml
+# (that file is marked DO-NOT-MODIFY and its heldout_set would pollute this run
+# with the standard eval teammates). We define the settings + both agent sets
+# inline instead.
+#
+# Teammate[i] and BR[i] come from open-ended iteration i of the same run and are
+# paired index-for-index, so the diagonal cell [i, i] is each teammate with its
+# own best response. NORMALIZE_RETURNS is off; downstream analysis normalizes
+# each row by its diagonal (own-BR return) post-hoc.
+#
+# Run: PYTHONPATH=<repo root> python evaluation/run.py -cn heldout_xp_rotate_lbf
+defaults:
+  - task: lbf
+  - hydra: hydra_simple
+  - _self_
+
+ENV_NAME: ${task.ENV_NAME}
+ENV_KWARGS: ${task.ENV_KWARGS}
+TASK_NAME: ${task.TASK_NAME}
+
+global_heldout_settings:
+  EVAL_SEED: 34957
+  MAX_EPISODE_STEPS: ${task.ROLLOUT_LENGTH}
+  NUM_EVAL_EPISODES: 64
+  AGGREGATE_STAT: mean
+  NORMALIZE_RETURNS: false
+
+# ROTATE run to analyze. Same path is used for both teammates and BRs; the
+# custom_loader + ckpt_key select which network set to pull.
+rotate_run_path: results/lbf/rotate/paper/2026-06-10_16-06-28/saved_train_run
+
+heldout_set:
+  lbf:
+    # 30 confederate teammates from seed 0 (final_params_conf).
+    rotate_conf:
+      path: ${rotate_run_path}
+      actor_type: actor_with_double_critic   # ActorWithDoubleCriticPolicy
+      ckpt_key: final_params_conf
+      custom_loader: {name: open_ended, type: partner}   # any non-"ego" type selects teammate_outs
+      idx_list: [[0, 0], [0, 1], [0, 2], [0, 3], [0, 4], [0, 5], [0, 6], [0, 7], [0, 8], [0, 9],
+                 [0, 10], [0, 11], [0, 12], [0, 13], [0, 14], [0, 15], [0, 16], [0, 17], [0, 18], [0, 19],
+                 [0, 20], [0, 21], [0, 22], [0, 23], [0, 24], [0, 25], [0, 26], [0, 27], [0, 28], [0, 29]]
+      test_mode: false
+
+best_response_set:
+  lbf:
+    # 30 best-responses from seed 0 (final_params_br), aligned to rotate_conf by
+    # identical [seed, iter] indices.
+    rotate_br:
+      path: ${rotate_run_path}
+      actor_type: mlp                        # MLPActorCriticPolicy
+      ckpt_key: final_params_br
+      custom_loader: {name: open_ended, type: partner}
+      idx_list: [[0, 0], [0, 1], [0, 2], [0, 3], [0, 4], [0, 5], [0, 6], [0, 7], [0, 8], [0, 9],
+                 [0, 10], [0, 11], [0, 12], [0, 13], [0, 14], [0, 15], [0, 16], [0, 17], [0, 18], [0, 19],
+                 [0, 20], [0, 21], [0, 22], [0, 23], [0, 24], [0, 25], [0, 26], [0, 27], [0, 28], [0, 29]]
+      test_mode: false
+
+label: "rotate"
+name: ${TASK_NAME}/heldout_xp_matrix/${label}

@@ -11,6 +11,8 @@ from envs.log_wrapper import LogWrapper
 
 from ego_agent_training.ppo_ego import train_ppo_ego_agent
 from ego_agent_training.utils import initialize_ego_agent
+from open_ended_training.ppo_ego_with_buffer import train_ppo_ego_agent_with_buffer
+from agents.population_buffer import BufferedPopulation
 from common.plot_utils import get_metric_names, get_stats
 from common.save_load_utils import save_train_run
 
@@ -34,35 +36,76 @@ def train_ego_agent(config, logger, partner_params, partner_population):
     rng = jax.random.PRNGKey(algorithm_config["TRAIN_SEED"])
     rng, init_rng = jax.random.split(rng, 2)
     train_rngs = jax.random.split(rng, num_seeds)
-    
-    
+
     log.info("Starting ego agent training...")
     start_time = time.time()
-    
-    def train_ego_fn(rng, partner_params):
-        rng, init_rng, train_rng = jax.random.split(rng, 3)
-        ego_policy, init_ego_params = initialize_ego_agent(algorithm_config, env, init_rng)
 
-        return train_ppo_ego_agent(
-            config=algorithm_config,
-            env=env,
-            train_rng=train_rng,
-            ego_policy=ego_policy,
-            init_ego_params=init_ego_params,
-            n_ego_train_seeds=algorithm_config["NUM_EGO_TRAIN_SEEDS"], # PER provided partner params
-            partner_population=partner_population,
-            partner_params=partner_params
+    # N-agent path: use the buffered-population ego trainer (supports multiple ego/teammate slots)
+    if algorithm_config.get("EGO_INDICES") is not None:
+        # Ego agent observes aug_obs_dim = raw_obs_dim + num_agents (one-hot agent ID)
+        raw_obs_dim = env.observation_space(env.agents[0]).shape[0]
+        aug_obs_dim = raw_obs_dim + env.num_agents
+        algorithm_config["OBS_DIM_OVERRIDE"] = aug_obs_dim
+        ego_policy, init_ego_params = initialize_ego_agent(algorithm_config, env, init_rng)
+        # partner_params shape: (num_seeds, pop_size, ...)
+        partner_pop_size = jax.tree.leaves(partner_params)[0].shape[1]
+
+        # Build a BufferedPopulation using the AgentPopulation's policy class
+        buffered_pop = BufferedPopulation(
+            max_pop_size=partner_pop_size,
+            policy_cls=partner_population.policy_cls,
         )
 
-    # Run the training
-    vmapped_train_fn = jax.jit(jax.vmap(train_ego_fn, in_axes=(0, 0)))
-    out = vmapped_train_fn(train_rngs, partner_params)
+        def train_ego_fn(rng, partner_params_seed):
+            # Build a fresh BufferedPopulation buffer for this seed's partner params
+            # partner_params_seed shape: (pop_size, ...)
+            dummy = jax.tree_map(lambda x: x[0], partner_params_seed)
+            buf = buffered_pop.reset_buffer(dummy)
+            buf = jax.lax.fori_loop(
+                0, partner_pop_size,
+                lambda i, b: buffered_pop.add_agent(b, jax.tree_map(lambda x: x[i], partner_params_seed)),
+                buf
+            )
+            rng, init_rng, train_rng = jax.random.split(rng, 3)
+            return train_ppo_ego_agent_with_buffer(
+                config=algorithm_config,
+                env=env,
+                train_rng=train_rng,
+                ego_policy=ego_policy,
+                init_ego_params=init_ego_params,
+                n_ego_train_seeds=algorithm_config["NUM_EGO_TRAIN_SEEDS"],
+                partner_population=buffered_pop,
+                population_buffer=buf
+            )
+
+        vmapped_train_fn = jax.jit(jax.vmap(train_ego_fn, in_axes=(0, 0)))
+        out = vmapped_train_fn(train_rngs, partner_params)
+    else:
+        # 2-agent default path
+        def train_ego_fn(rng, partner_params):
+            rng, init_rng, train_rng = jax.random.split(rng, 3)
+            ego_policy, init_ego_params = initialize_ego_agent(algorithm_config, env, init_rng)
+
+            return train_ppo_ego_agent(
+                config=algorithm_config,
+                env=env,
+                train_rng=train_rng,
+                ego_policy=ego_policy,
+                init_ego_params=init_ego_params,
+                n_ego_train_seeds=algorithm_config["NUM_EGO_TRAIN_SEEDS"],  # PER provided partner params
+                partner_population=partner_population,
+                partner_params=partner_params
+            )
+
+        vmapped_train_fn = jax.jit(jax.vmap(train_ego_fn, in_axes=(0, 0)))
+        out = vmapped_train_fn(train_rngs, partner_params)
     log.info(f"Ego agent training completed in {time.time() - start_time:.2f} seconds")
-    
-    # Prepare ego params and policy for heldout evaluation
+
+    # Prepare ego params and policy for heldout evaluation.
+    # Always flatten to (num_seeds*num_ego_train_seeds, ...) — ego_as_2d=False for all teammate gen.
     num_seeds, num_ego_train_seeds = jax.tree.leaves(out["final_params"])[0].shape[:2]
-    ego_params = jax.tree.map(lambda x: x.reshape(num_seeds*num_ego_train_seeds, *x.shape[2:]), 
-                              out["final_params"])
+    ego_params = jax.tree.map(lambda x: x.reshape(num_seeds*num_ego_train_seeds, *x.shape[2:]),
+                                  out["final_params"])
     ego_policy, init_ego_params = initialize_ego_agent(algorithm_config, env, init_rng)
 
     # Log metrics
@@ -83,10 +126,24 @@ def log_ego_metrics(config, out, logger, metric_names: tuple):
                                  train_metrics)
 
     #### Extract train metrics ####
-    train_stats = get_stats(train_metrics, metric_names)
-    # each key in train_stats is a metric name, and the value is an array of shape (num_seeds, num_updates, 2)
-    # where the last dimension contains the mean and std of the metric
-    train_stats = {k: np.mean(np.array(v), axis=0) for k, v in train_stats.items()}
+    # each key of train_stats ends up as an array of shape (num_updates, 2), where the
+    # last dim contains the mean and std of the metric across seeds.
+    if train_metrics[metric_names[0]].ndim == 2:
+        # the buffered (N-agent) ego trainer already reduces env-info metrics to a scalar
+        # per update step, so there are no trailing axes for get_stats to reduce over
+        train_stats = {
+            name: np.stack(
+                [np.mean(np.asarray(train_metrics[name]), axis=0),
+                 np.std(np.asarray(train_metrics[name]), axis=0)],
+                axis=-1,
+            )
+            for name in metric_names
+        }
+    else:
+        train_stats = get_stats(train_metrics, metric_names)
+        # each key in train_stats is a metric name, and the value is an array of shape (num_seeds, num_updates, 2)
+        # where the last dimension contains the mean and std of the metric
+        train_stats = {k: np.mean(np.array(v), axis=0) for k, v in train_stats.items()}
     
     all_ego_value_losses = np.asarray(train_metrics["value_loss"]) # shape (num_seeds, num_updates, num_partners, num_minibatches)
     all_ego_actor_losses = np.asarray(train_metrics["actor_loss"]) # shape (num_seeds, num_updates, num_partners, num_minibatches)
@@ -97,11 +154,16 @@ def log_ego_metrics(config, out, logger, metric_names: tuple):
     all_ego_returns = np.asarray(train_metrics["eval_ep_last_info"]["returned_episode_returns"]) # shape (num_seeds, num_updates, num_partners, num_eval_episodes, nuM_agents_per_game)
     average_ego_rets_per_iter = np.mean(all_ego_returns, axis=(0, 2, 3, 4))
 
-    # Process loss metrics - average across ego seeds, partners and minibatches dims
-    # Loss metrics shape should be (num_seeds, num_updates, ...)
-    average_ego_value_losses = np.mean(all_ego_value_losses, axis=(0, 2, 3))
-    average_ego_actor_losses = np.mean(all_ego_actor_losses, axis=(0, 2, 3))
-    average_ego_entropy_losses = np.mean(all_ego_entropy_losses, axis=(0, 2, 3))
+    # Process loss metrics - average across every dim except num_updates (axis 1). Loss
+    # shape is (num_seeds, num_updates, num_partners, num_minibatches) for the unbuffered
+    # ego trainer, but (num_seeds, num_updates) for the buffered (N-agent) one.
+    def _mean_over_non_update_axes(arr):
+        reduce_axes = tuple(a for a in range(arr.ndim) if a != 1)
+        return np.mean(arr, axis=reduce_axes)
+
+    average_ego_value_losses = _mean_over_non_update_axes(all_ego_value_losses)
+    average_ego_actor_losses = _mean_over_non_update_axes(all_ego_actor_losses)
+    average_ego_entropy_losses = _mean_over_non_update_axes(all_ego_entropy_losses)
     
     # Log metrics for each update step
     num_updates = len(average_ego_value_losses)
@@ -120,7 +182,6 @@ def log_ego_metrics(config, out, logger, metric_names: tuple):
     
     # Saving artifacts
     savedir = hydra.core.hydra_config.HydraConfig.get().runtime.output_dir
-    # TODO: in the future, add video logging feature
     out_savepath = save_train_run(out, savedir, savename="ego_train_run")
     if config["logger"]["log_train_out"]:
         logger.log_artifact(name="ego_train_run", path=out_savepath, type_name="train_run")

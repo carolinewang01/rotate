@@ -1,0 +1,68 @@
+# Cross-play (XP) matrix for a ROTATE Overcooked counter_circuit run: 20 teammates
+# (confederates) as the row set x 20 aligned best-responses (BRs) as the column set,
+# for seed 0.
+#
+# Same 2-tuple save structure as ROTATE-LBF: the run stores (ego_outs, teammate_outs)
+# and the custom_loader {name: open_ended, type: partner} selects teammate_outs. The
+# confederate is ActorWithDoubleCriticPolicy (actor_with_double_critic) and the BR is
+# an MLPActorCriticPolicy (mlp). Checkpoint leaf shape is (3 seeds, 20 iters, 1, ...);
+# a 2D idx_list [[0, iter]] selects seed 0's iteration i (the size-1 dim is absorbed by
+# the extractor's reshape). Teammate[i] and BR[i] come from open-ended iteration i and
+# are paired index-for-index, so the diagonal cell [i,i] is each teammate with its own
+# best response.
+#
+# Overcooked conventions (matching the BR-quality experiment, scripts/train_independent_br.py):
+#   - ENV_NAME overcooked-v1, layout counter_circuit, random_obj_state + reward shaping on.
+#   - ROLLOUT_LENGTH 400.
+#   - mlp BRs are evaluated DETERMINISTICALLY -> BR entry test_mode: true; conf test_mode: false.
+# NORMALIZE_RETURNS off; downstream analysis normalizes by the diagonal post-hoc.
+#
+# Run: PYTHONPATH=<repo root> python scripts/fast_xp_matrix.py \
+#        --config heldout_xp_rotate_cc --num-eps 64 --max-steps 400 --out <dir>/xp_matrix_raw.npz
+defaults:
+  - task: overcooked-v1/counter_circuit
+  - hydra: hydra_simple
+  - _self_
+
+ENV_NAME: ${task.ENV_NAME}
+ENV_KWARGS: ${task.ENV_KWARGS}
+TASK_NAME: ${task.TASK_NAME}
+
+global_heldout_settings:
+  EVAL_SEED: 34957
+  MAX_EPISODE_STEPS: ${task.ROLLOUT_LENGTH}
+  NUM_EVAL_EPISODES: 64
+  AGGREGATE_STAT: mean
+  NORMALIZE_RETURNS: false
+
+# ROTATE run to analyze. Same path is used for both teammates and BRs; the
+# custom_loader + ckpt_key select which network set to pull.
+rotate_run_path: results/overcooked-v1/counter_circuit/rotate/paper/2026-06-10_16-54-20/saved_train_run
+
+heldout_set:
+  overcooked-v1/counter_circuit:
+    # 20 confederate teammates from seed 0 (final_params_conf).
+    rotate_conf:
+      path: ${rotate_run_path}
+      actor_type: actor_with_double_critic
+      ckpt_key: final_params_conf
+      custom_loader: {name: open_ended, type: partner}
+      idx_list: [[0, 0], [0, 1], [0, 2], [0, 3], [0, 4], [0, 5], [0, 6], [0, 7], [0, 8], [0, 9],
+                 [0, 10], [0, 11], [0, 12], [0, 13], [0, 14], [0, 15], [0, 16], [0, 17], [0, 18], [0, 19]]
+      test_mode: false
+
+best_response_set:
+  overcooked-v1/counter_circuit:
+    # 20 best-responses from seed 0 (final_params_br), aligned to rotate_conf by
+    # identical [seed, iter] indices. Evaluated deterministically (test_mode true).
+    rotate_br:
+      path: ${rotate_run_path}
+      actor_type: mlp
+      ckpt_key: final_params_br
+      custom_loader: {name: open_ended, type: partner}
+      idx_list: [[0, 0], [0, 1], [0, 2], [0, 3], [0, 4], [0, 5], [0, 6], [0, 7], [0, 8], [0, 9],
+                 [0, 10], [0, 11], [0, 12], [0, 13], [0, 14], [0, 15], [0, 16], [0, 17], [0, 18], [0, 19]]
+      test_mode: true
+
+label: "rotate"
+name: ${TASK_NAME}/heldout_xp_matrix/${label}

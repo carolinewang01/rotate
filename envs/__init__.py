@@ -40,20 +40,50 @@ def make_env(env_name: str, env_kwargs: dict = {}):
                                                   **viewer_args))
         env = JumanjiToJaxMARL(env, share_rewards=True)
         
-    elif env_name == "lbf-fov-3":
-        default_generator_args = {"grid_size": 7, "fov": 3, 
-                          "num_agents": 2, "num_food": 3, 
+    elif env_name == "lbf-fov-2":
+        default_generator_args = {"grid_size": 7, "fov": 2,
+                          "num_agents": 2, "num_food": 3,
                           "max_agent_level": 2, "force_coop": True}
         default_viewer_args = {"highlight_agent_idx": 0} # None to disable highlighting
 
         generator_args, env_kwargs_copy = process_default_args(env_kwargs, default_generator_args)
         viewer_args, env_kwargs_copy = process_default_args(env_kwargs_copy, default_viewer_args)
-        env = jumanji.make('LevelBasedForaging-v0', 
+        env = jumanji.make('LevelBasedForaging-v0',
                             generator=LbfGenerator(**generator_args),
                             **env_kwargs_copy,
                             viewer=AdHocLBFViewer(grid_size=generator_args["grid_size"],
                                                   **viewer_args))
         env = JumanjiToJaxMARL(env, share_rewards=True)
+
+    elif env_name == "lbf-fov-2-grounded":
+        # lbf-fov-2 with each agent's obs augmented by the stage-1 belief
+        # model's predictions of the hidden state (see envs/lbf/belief_wrapper.py).
+        # belief_checkpoint: checkpoint path (no default for any fov), or
+        #   "zeros" to append constant zeros of the same width (baseline).
+        from envs.lbf.belief_wrapper import BeliefObsWrapper, load_stage1_belief_params
+
+        fov = 2
+        default_generator_args = {"grid_size": 7, "fov": fov,
+                          "num_agents": 2, "num_food": 3,
+                          "max_agent_level": 2, "force_coop": True}
+        default_viewer_args = {"highlight_agent_idx": 0} # None to disable highlighting
+
+        generator_args, env_kwargs_copy = process_default_args(env_kwargs, default_generator_args)
+        viewer_args, env_kwargs_copy = process_default_args(env_kwargs_copy, default_viewer_args)
+        belief_checkpoint = env_kwargs_copy.pop("belief_checkpoint", None)
+        env = jumanji.make('LevelBasedForaging-v0',
+                            generator=LbfGenerator(**generator_args),
+                            **env_kwargs_copy,
+                            viewer=AdHocLBFViewer(grid_size=generator_args["grid_size"],
+                                                  **viewer_args))
+        env = JumanjiToJaxMARL(env, share_rewards=True)
+        if belief_checkpoint == "zeros":
+            env = BeliefObsWrapper(env, use_zeros=True)
+        else:
+            assert belief_checkpoint is not None, \
+                f"{env_name} has no default belief checkpoint; pass belief_checkpoint in ENV_KWARGS"
+            env = BeliefObsWrapper(env, load_stage1_belief_params(belief_checkpoint))
+
     elif env_name == 'overcooked-v1':
         default_env_kwargs = {"random_reset": True, "random_obj_state": False, "max_steps": 400}
         env_kwargs_copy = dict(copy.deepcopy(env_kwargs))
@@ -65,6 +95,7 @@ def make_env(env_name: str, env_kwargs: dict = {}):
         layout = augmented_layouts[env_kwargs['layout']]
         env_kwargs_copy["layout"] = layout
         env = OvercookedWrapper(**env_kwargs_copy)
+
     elif env_name == "simple_sabotage":
         default_env_kwargs = {"max_steps": 5, "max_history_len": 5}
         env_kwargs_copy = dict(copy.deepcopy(env_kwargs))
@@ -73,6 +104,7 @@ def make_env(env_name: str, env_kwargs: dict = {}):
             if key not in env_kwargs:
                 env_kwargs_copy[key] = default_env_kwargs[key]
         env = SimpleSabotage(**env_kwargs_copy)
+        
     elif env_name == "simple_cooperation":
         default_env_kwargs = {"max_steps": 5, "max_history_len": 5}
         env_kwargs_copy = dict(copy.deepcopy(env_kwargs))

@@ -1,0 +1,8 @@
+ENV_NAME: lbf-fov-2-grounded
+ROLLOUT_LENGTH: 128
+ENV_KWARGS:
+  # Stage-1 belief trained on rollouts from 5 IPPO self-play teams (seeds 0-4 of
+  # results/lbf-fov-2/ippo/belief_data_teams). 100 training iters: a 200-iter
+  # rerun scored equal on held-out teams but worse on OOD seq-agent rollouts.
+  belief_checkpoint: results/lbf-fov-2/belief_model/belief_model_checkpoint_lbf-fov-2_ippo.msgpack
+TASK_NAME: lbf-fov-2-grounded

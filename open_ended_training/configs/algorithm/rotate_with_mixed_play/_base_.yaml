@@ -5,17 +5,20 @@ ALG: rotate_with_mixed_play
 TIMESTEPS_PER_ITER_PARTNER: 2.0e6 # per iter of open-ended training, divided between 4 types of rollouts and all partner seeds
 TIMESTEPS_PER_ITER_EGO: 1e6
 NUM_OPEN_ENDED_ITERS: 30
-NUM_CHECKPOINTS: 5 # per iter of open-ended training
+# drifted value (not used by the paper runs): NUM_CHECKPOINTS: 5
+NUM_CHECKPOINTS: 2 # per iter of open-ended training
 PARTNER_POP_SIZE: 1 # true pop size is PARTNER_POP_SIZE * NUM_CHECKPOINTS per iter of open-ended training
 REINIT_CONF: true # whether to reinitialize the confederate policy each iteration of open-ended training
 REINIT_BR_TO_BR: true # whether to reinitialize the br policy each iteration of open-ended training
 REINIT_BR_TO_EGO: false # whether to reinitialize the br policy to the ego params each iteration of open-ended training
-EGO_TEAMMATE: all # choices: [final, all] # whether to use the final conf params as the teammate for the ego agent, or all ckpts
-COMEDI_ALPHA: 1.0 # weight on the conf-ego loss, comedi alpha > 0
-COMEDI_BETA: 0.5 # weight on the conf-br loss, comedi beta > 0
+# drifted value (not used by the paper runs): EGO_TEAMMATE: all
+EGO_TEAMMATE: final # choices: [final, all] # whether to use the final conf params as the teammate for the ego agent, or all ckpts
+COMEDI_ALPHA: 1.0 # untuned fallback; tuned per-task values are set in the task configs
+COMEDI_BETA: 0.5 # untuned fallback; tuned per-task values are set in the task configs
 NUM_ENVS: 16
 LR: 1.e-4
-UPDATE_EPOCHS: 15
+# drifted value (not used by the paper runs): UPDATE_EPOCHS: 15
+UPDATE_EPOCHS: 20
 NUM_MINIBATCHES: 4
 GAMMA: 0.99
 GAE_LAMBDA: 0.95

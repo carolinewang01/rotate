@@ -3,6 +3,7 @@ import hydra
 from omegaconf import OmegaConf
 
 from evaluation.heldout_eval import run_heldout_evaluation, log_heldout_metrics
+from evaluation.n_agent_heldout_eval import run_n_agent_heldout_evaluation
 from common.plot_utils import get_metric_names
 from common.wandb_visualizations import Logger
 from teammate_generation.BRDiv import run_brdiv
@@ -32,8 +33,16 @@ def run_training(cfg):
         ego_params, ego_policy, init_ego_params = train_ego_agent(cfg, wandb_logger, partner_params, partner_population)
     
     if cfg["run_heldout_eval"]:
-        eval_metrics, ego_names, heldout_names = run_heldout_evaluation(cfg, ego_policy, ego_params, init_ego_params, ego_as_2d=False)
-        log_heldout_metrics(cfg, wandb_logger, eval_metrics, ego_names, heldout_names, metric_names, ego_as_2d=False)
+        if "EGO_INDICES" in cfg["task"]:
+            # ego_as_2d=False: flattens ego_params to (N,...) before adding dummy iter dim
+            # log with ego_as_2d=True: n_agent eval always returns 5D (N, 1, partners, eps, agents)
+            eval_metrics, ego_names, heldout_names = run_n_agent_heldout_evaluation(
+                cfg, ego_policy, ego_params, init_ego_params, ego_as_2d=False)
+            log_heldout_metrics(cfg, wandb_logger, eval_metrics, ego_names, heldout_names, metric_names, ego_as_2d=True)
+        else:
+            eval_metrics, ego_names, heldout_names = run_heldout_evaluation(
+                cfg, ego_policy, ego_params, init_ego_params, ego_as_2d=False)
+            log_heldout_metrics(cfg, wandb_logger, eval_metrics, ego_names, heldout_names, metric_names, ego_as_2d=False)
     wandb_logger.close()
 
 if __name__ == '__main__':

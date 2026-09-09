@@ -14,7 +14,8 @@ from common.tree_utils import tree_stack
 from common.stat_utils import compute_aggregate_stat_and_ci, compute_aggregate_stat_and_ci_per_task, get_aggregate_stat_fn
 from envs import make_env
 from envs.log_wrapper import LogWrapper
-from evaluation.heldout_evaluator import load_heldout_set, normalize_metrics, eval_egos_vs_heldouts as eval_1d_egos_vs_heldouts
+from evaluation.heldout_evaluator import load_heldout_set, normalize_metrics, \
+    wrap_heldout_agents_for_augmented_obs, eval_egos_vs_heldouts as eval_1d_egos_vs_heldouts
 
 log = logging.getLogger(__name__)   
 logging.basicConfig(level=logging.INFO)
@@ -123,6 +124,11 @@ def run_heldout_evaluation(config, ego_policy, ego_params, init_ego_params,
     # load heldout agents
     heldout_cfg = config["heldout_set"][config["TASK_NAME"]]
     heldout_agents = load_heldout_set(heldout_cfg, env, config["TASK_NAME"], config["ENV_KWARGS"], heldout_init_rng)
+    # Envs with belief-augmented obs expose base_obs_dim; heldout agents were
+    # built for the base env, so truncate their obs and unwrap the env state.
+    base_obs_dim = getattr(env, "base_obs_dim", None)
+    if base_obs_dim is not None:
+        heldout_agents = wrap_heldout_agents_for_augmented_obs(heldout_agents, base_obs_dim)
     heldout_agent_list = list(heldout_agents.values())
     heldout_names = list(heldout_agents.keys())
 

@@ -1,0 +1,26 @@
+# ROTATE on partially observable LBF (fov=2) with belief-model-augmented obs
+# (belief_checkpoint set in the task config). All agents are nonrecurrent: the
+# grounded env injects belief predictions into the observation, so an MLP ego
+# replaces the recurrent (S5) ego. Hyperparameters are set independently of lbf.yaml.
+defaults:
+  - rotate/_base_
+  - _self_ # values from this file override the values from the base file
+
+TIMESTEPS_PER_ITER_PARTNER: 1e7 # per iter of open-ended training, divided between conf-br and conf-ego and between all partner seeds
+TIMESTEPS_PER_ITER_EGO: 2e6
+NUM_OPEN_ENDED_ITERS: 30
+LAMBDA_1: 4.0 # weight on the BR return from XP term in the perstep regret loss
+LAMBDA_2: 4.0 # weight on the BR return from SP term in the perstep regret loss
+LR: 0.0001
+CLIP_EPS: 0.1
+ENT_COEF: 0.01
+ANNEAL_LR: true
+FC_HIDDEN_DIM: 512 # confederate/BR MLP width (stage-1 grounded obs is 30-dim)
+EGO_ARGS:
+  ACTOR_TYPE: mlp
+  FC_HIDDEN_DIM: 256
+  LR: 5e-5
+  ENT_COEF: 1e-4
+  CLIP_EPS: 0.1
+  ANNEAL_LR: false
+  UPDATE_EPOCHS: 10

@@ -1,0 +1,6 @@
+ENV_NAME: lbf
+ROLLOUT_LENGTH: 128
+ENV_KWARGS:
+  num_agents: 4
+EGO_INDICES: [0, 1]   # agents 0,1 are ego; agents 2,3 are confederates
+TASK_NAME: lbf_2ego_2tm

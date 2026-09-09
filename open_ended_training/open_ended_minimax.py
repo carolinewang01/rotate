@@ -323,12 +323,16 @@ def train_minimax_partners(config, ego_params, ego_policy, env, partner_rng):
                 train_state_conf = update_state[0]
                 value_loss_ego, pg_loss_ego, entropy_ego = aux_vals
 
-                # Metrics
-                metric = traj_batch_ego.info
+                # Metrics — scalarize to minimize memory carried between compiled iterations
+                def mask_and_mean(x, mask):
+                    return jnp.where(mask, x, 0).sum() / jnp.maximum(1, mask.sum())
+
+                mask = traj_batch_ego.info.get("returned_episode", jnp.ones_like(traj_batch_ego.reward))
+                metric = jax.tree.map(lambda x: mask_and_mean(x, mask), traj_batch_ego.info)
                 metric["update_steps"] = update_steps
-                metric["value_loss_conf_against_ego"] = value_loss_ego
-                metric["pg_loss_conf_against_ego"] = pg_loss_ego
-                metric["entropy_conf_against_ego"] = entropy_ego
+                metric["value_loss_conf_against_ego"] = value_loss_ego.mean()
+                metric["pg_loss_conf_against_ego"] = pg_loss_ego.mean()
+                metric["entropy_conf_against_ego"] = entropy_ego.mean()
                 metric["average_rewards_ego"] = jnp.mean(traj_batch_ego.reward)
 
                 new_runner_state = (
@@ -602,10 +606,15 @@ def log_metrics(config, logger, outs, metric_names: tuple):
     num_partner_updates = teammate_metrics["returned_episode_returns"].shape[3]
     num_ego_updates = ego_metrics["returned_episode_returns"].shape[3]
 
-    # Extract partner train stats
-    teammate_metrics = jax.tree.map(lambda x: x, teammate_metrics)
-    teammate_stats = get_stats(teammate_metrics, metric_names) # shape (num_seeds, num_open_ended_iters, num_partner_seeds, num_partner_updates, 2)
-    teammate_stat_means = jax.tree.map(lambda x: np.mean(x, axis=(0, 2))[..., 0], teammate_stats) # shape (num_open_ended_iters, num_partner_updates)
+    # Extract partner train stats. The partner metrics are already scalarized per update
+    # step inside the training loop (masked mean over the rollout, see _update_step), so
+    # they only need averaging over the seed/population dims — no get_stats call.
+    # shape (num_seeds, num_open_ended_iters, num_partner_seeds, num_partner_updates)
+    teammate_stat_means = {
+        stat_name: np.mean(np.asarray(teammate_metrics[stat_name]), axis=(0, 2)) # shape (num_open_ended_iters, num_partner_updates)
+        for stat_name in metric_names
+        if stat_name in teammate_metrics
+    }
 
     # Extract ego train stats
     ego_stats = get_stats(ego_metrics, metric_names) # shape (num_seeds, num_open_ended_iters, num_ego_seeds, num_ego_updates, 2)
@@ -616,10 +625,10 @@ def log_metrics(config, logger, outs, metric_names: tuple):
     avg_teammate_xp_returns = np.asarray(teammate_metrics["eval_ep_last_info_ego"]["returned_episode_returns"]).mean(axis=(0, 2, 4, 5))
 
     # Conf vs ego losses
-    #  shape (num_seeds, num_open_ended_iters, num_partner_seeds, num_updates, update_epochs, num_minibatches)
-    avg_value_losses_teammate_against_ego = np.asarray(teammate_metrics["value_loss_conf_against_ego"]).mean(axis=(0, 2, 4, 5))
-    avg_actor_losses_teammate_against_ego = np.asarray(teammate_metrics["pg_loss_conf_against_ego"]).mean(axis=(0, 2, 4, 5)) 
-    avg_entropy_losses_teammate_against_ego = np.asarray(teammate_metrics["entropy_conf_against_ego"]).mean(axis=(0, 2, 4, 5))
+    #  shape (num_seeds, num_open_ended_iters, num_partner_seeds, num_updates) — scalarized per step
+    avg_value_losses_teammate_against_ego = np.asarray(teammate_metrics["value_loss_conf_against_ego"]).mean(axis=(0, 2))
+    avg_actor_losses_teammate_against_ego = np.asarray(teammate_metrics["pg_loss_conf_against_ego"]).mean(axis=(0, 2))
+    avg_entropy_losses_teammate_against_ego = np.asarray(teammate_metrics["entropy_conf_against_ego"]).mean(axis=(0, 2))
     
     # shape (num_seeds, num_open_ended_iters, num_partner_seeds, num_updates)
     avg_rewards_teammate_against_ego = np.asarray(teammate_metrics["average_rewards_ego"]).mean(axis=(0, 2))

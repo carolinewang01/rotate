@@ -12,7 +12,7 @@ from flax.training.train_state import TrainState
 
 from agents.agent_interface import ActorWithDoubleCriticPolicy, MLPActorCriticPolicy
 from agents.initialize_agents import initialize_s5_agent
-from common.plot_utils import get_stats, get_metric_names
+from common.plot_utils import get_metric_names
 from common.save_load_utils import save_train_run
 from common.run_episodes import run_episodes
 from marl.ppo_utils import Transition, unbatchify, _create_minibatches
@@ -656,27 +656,34 @@ def train_paired(config, env, partner_rng):
                 train_state_br = update_state[1]
                 train_state_ego = update_state[2]
 
-                # Metrics
-                metric = traj_batch_ego.info
+                # Metrics — scalarize to minimize memory carried between compiled iterations.
+                # The rollout info is (ROLLOUT_LENGTH, NUM_ENVS) per key and each loss term is
+                # (UPDATE_EPOCHS, NUM_MINIBATCHES); both are scan outputs, so keeping them raw
+                # retains every update's full trajectory on device.
+                def mask_and_mean(x, mask):
+                    return jnp.where(mask, x, 0).sum() / jnp.maximum(1, mask.sum())
+
+                mask = traj_batch_ego.info.get("returned_episode", jnp.ones_like(traj_batch_ego.reward))
+                metric = jax.tree.map(lambda x: mask_and_mean(x, mask), traj_batch_ego.info)
                 metric["update_steps"] = update_steps
 
                 # Conf agent losses: value_loss_ego, value_loss_br, pg_loss_ego, pg_loss_br, entropy_ego, entropy_br
-                metric["value_loss_conf_against_ego"] = all_losses_conf[1][0]
-                metric["value_loss_conf_against_br"] = all_losses_conf[1][1]
-                metric["pg_loss_conf_against_ego"] = all_losses_conf[1][2]
-                metric["pg_loss_conf_against_br"] = all_losses_conf[1][3]
-                metric["entropy_conf_against_ego"] = all_losses_conf[1][4]
-                metric["entropy_conf_against_br"] = all_losses_conf[1][5]
+                metric["value_loss_conf_against_ego"] = all_losses_conf[1][0].mean()
+                metric["value_loss_conf_against_br"] = all_losses_conf[1][1].mean()
+                metric["pg_loss_conf_against_ego"] = all_losses_conf[1][2].mean()
+                metric["pg_loss_conf_against_br"] = all_losses_conf[1][3].mean()
+                metric["entropy_conf_against_ego"] = all_losses_conf[1][4].mean()
+                metric["entropy_conf_against_br"] = all_losses_conf[1][5].mean()
 
                 # Ego agent losses
-                metric["value_loss_ego"] = all_losses_ego[1][0]
-                metric["pg_loss_ego"] = all_losses_ego[1][1]
-                metric["entropy_loss_ego"] = all_losses_ego[1][2]
+                metric["value_loss_ego"] = all_losses_ego[1][0].mean()
+                metric["pg_loss_ego"] = all_losses_ego[1][1].mean()
+                metric["entropy_loss_ego"] = all_losses_ego[1][2].mean()
 
                 # br agent losses
-                metric["value_loss_br"] = all_losses_br[1][0]
-                metric["pg_loss_br"] = all_losses_br[1][1]
-                metric["entropy_loss_br"] = all_losses_br[1][2]
+                metric["value_loss_br"] = all_losses_br[1][0].mean()
+                metric["pg_loss_br"] = all_losses_br[1][1].mean()
+                metric["entropy_loss_br"] = all_losses_br[1][2].mean()
 
                 metric["average_rewards_conf_against_ego"] = jnp.mean(traj_batch_conf_ego.reward)
                 metric["average_rewards_conf_against_br"] = jnp.mean(traj_batch_conf_br.reward) # redundant with br reward
@@ -879,25 +886,25 @@ def log_metrics(config, logger, outs, metric_names: tuple):
     avg_conf_returns_vs_br = np.asarray(metrics["eval_ep_last_info_br"]["returned_episode_returns"]).mean(axis=(0, 2, 3))
     
     # Value losses
-    # shape (num_seeds, num_updates, update_epochs, num_minibatches)
-    avg_value_losses_conf_vs_ego = np.asarray(metrics["value_loss_conf_against_ego"]).mean(axis=(0, 2, 3))
-    avg_value_losses_conf_vs_br = np.asarray(metrics["value_loss_conf_against_br"]).mean(axis=(0, 2, 3)) 
-    avg_value_losses_br = np.asarray(metrics["value_loss_br"]).mean(axis=(0, 2, 3))
-    avg_value_losses_ego = np.asarray(metrics["value_loss_ego"]).mean(axis=(0, 2, 3))
+    # shape (num_seeds, num_updates) — scalarized per update inside the training loop
+    avg_value_losses_conf_vs_ego = np.asarray(metrics["value_loss_conf_against_ego"]).mean(axis=0)
+    avg_value_losses_conf_vs_br = np.asarray(metrics["value_loss_conf_against_br"]).mean(axis=0) 
+    avg_value_losses_br = np.asarray(metrics["value_loss_br"]).mean(axis=0)
+    avg_value_losses_ego = np.asarray(metrics["value_loss_ego"]).mean(axis=0)
     
     # Actor losses
-    # shape (num_seeds, num_updates, update_epochs, num_minibatches)
-    avg_actor_losses_conf_vs_ego = np.asarray(metrics["pg_loss_conf_against_ego"]).mean(axis=(0, 2, 3)) 
-    avg_actor_losses_conf_vs_br = np.asarray(metrics["pg_loss_conf_against_br"]).mean(axis=(0, 2, 3))
-    avg_actor_losses_br = np.asarray(metrics["pg_loss_br"]).mean(axis=(0, 2, 3))
-    avg_actor_losses_ego = np.asarray(metrics["pg_loss_ego"]).mean(axis=(0, 2, 3))
+    # shape (num_seeds, num_updates)
+    avg_actor_losses_conf_vs_ego = np.asarray(metrics["pg_loss_conf_against_ego"]).mean(axis=0) 
+    avg_actor_losses_conf_vs_br = np.asarray(metrics["pg_loss_conf_against_br"]).mean(axis=0)
+    avg_actor_losses_br = np.asarray(metrics["pg_loss_br"]).mean(axis=0)
+    avg_actor_losses_ego = np.asarray(metrics["pg_loss_ego"]).mean(axis=0)
     
     # Entropy losses
-    #  shape (num_seeds, num_updates, update_epochs, num_minibatches)
-    avg_entropy_losses_conf_vs_ego = np.asarray(metrics["entropy_conf_against_ego"]).mean(axis=(0, 2, 3))
-    avg_entropy_losses_conf_vs_br = np.asarray(metrics["entropy_conf_against_br"]).mean(axis=(0, 2, 3))
-    avg_entropy_losses_br = np.asarray(metrics["entropy_loss_br"]).mean(axis=(0, 2, 3))
-    avg_entropy_losses_ego = np.asarray(metrics["entropy_loss_ego"]).mean(axis=(0, 2, 3))
+    #  shape (num_seeds, num_updates)
+    avg_entropy_losses_conf_vs_ego = np.asarray(metrics["entropy_conf_against_ego"]).mean(axis=0)
+    avg_entropy_losses_conf_vs_br = np.asarray(metrics["entropy_conf_against_br"]).mean(axis=0)
+    avg_entropy_losses_br = np.asarray(metrics["entropy_loss_br"]).mean(axis=0)
+    avg_entropy_losses_ego = np.asarray(metrics["entropy_loss_ego"]).mean(axis=0)
     
     # Rewards
     # shape (num_seeds, num_updates)
@@ -906,18 +913,21 @@ def log_metrics(config, logger, outs, metric_names: tuple):
     avg_rewards_br = np.asarray(metrics["average_rewards_br"]).mean(axis=0)
     avg_rewards_ego = np.asarray(metrics["average_rewards_ego"]).mean(axis=0)
     
-    # Get standard stats
-    stats = get_stats(metrics, metric_names)
-    stats = {k: np.mean(np.array(v), axis=0) for k, v in stats.items()}
+    # Get standard stats. The ego rollout metrics are already scalarized per update step
+    # inside the training loop (masked mean over the rollout, see _update_step), so they only
+    # need averaging over the seed dim — no get_stats call.
+    # shape (num_seeds, num_updates) -> (num_updates,)
+    stats = {stat_name: np.mean(np.asarray(metrics[stat_name]), axis=0)
+             for stat_name in metric_names if stat_name in metrics}
     
     num_updates = metrics["update_steps"].shape[1]
     
     # Log all metrics
     for step in range(num_updates):        
-        # Log standard stats from get_stats, which all belong to the ego agent
+        # Log standard rollout stats, which all belong to the ego agent
         for stat_name, stat_data in stats.items():
             if step < stat_data.shape[0]:  # Ensure step is within bounds
-                stat_mean = stat_data[step, 0]
+                stat_mean = stat_data[step]
                 logger.log_item(f"Train/Ego_{stat_name}", stat_mean, train_step=step)
         
         # Log returns for different agent interactions

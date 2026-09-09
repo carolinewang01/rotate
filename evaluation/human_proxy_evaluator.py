@@ -142,7 +142,11 @@ def print_human_proxy_metrics_table(eval_metrics, metric_name, ego_names, heldou
     table.field_names = ["---", *heldout_names]
 
     for i, ego_name in enumerate(ego_names):
-        data = eval_metric_data[i].transpose(0, 2, 1).reshape(-1, num_heldout_agents) # shape (num_ego_checkpoints*num_eval_episodes, num_heldout_agents)
+        # Bootstrap unit is the ego checkpoint (one per training seed). Episodes are
+        # repeat measurements of the same run, so they are averaged out rather than
+        # stacked onto the runs axis -- stacking inflates n by NUM_EVAL_EPISODES and
+        # shrinks every CI by ~sqrt(that).
+        data = eval_metric_data[i].mean(axis=-1) # shape (num_ego_checkpoints, num_heldout_agents)
         point_est_all, interval_ests_all = compute_aggregate_stat_and_ci_per_task(data, aggregate_stat, return_interval_est=True)
         lower_ci = interval_ests_all[:, 0]
         upper_ci = interval_ests_all[:, 1]

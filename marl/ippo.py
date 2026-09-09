@@ -1,18 +1,25 @@
 '''
-Based on the IPPO implementation from JaxMarl. Trains a parameter-shared, MLP IPPO agent on a
-fully cooperative multi-agent environment. Note that this code is only compatible with MLP policies.
+Based on the IPPO implementation from JaxMarl. Trains a parameter-shared IPPO agent on a
+fully cooperative multi-agent environment.
+
+Recommended run command:
+python marl/run.py task=lbf algorithm=ippo/lbf
 '''
+import copy
 import shutil
 
 import hydra
 import numpy as np
 import jax
+from tqdm import tqdm
 import jax.numpy as jnp
 import optax
 from flax.training.train_state import TrainState
 
 from agents.initialize_agents import initialize_s5_agent, initialize_mlp_agent, \
-    initialize_rnn_agent, initialize_pseudo_actor_with_double_critic, initialize_pseudo_actor_with_conditional_critic
+    initialize_rnn_agent, initialize_pseudo_actor_with_double_critic, initialize_pseudo_actor_with_conditional_critic, \
+    initialize_pseudo_s5_actor_with_conditional_critic
+from common.n_agent_utils import augment_obs_with_id
 from common.plot_utils import get_stats, get_metric_names
 from common.save_load_utils import save_train_run
 from envs import make_env
@@ -21,19 +28,29 @@ from marl.ppo_utils import Transition, batchify, unbatchify, _create_minibatches
 
 
 def initialize_agent(actor_type, algorithm_config, env, init_rng):
+    obs_dim_override = algorithm_config.get("OBS_DIM_OVERRIDE", None)
     if actor_type == "s5":
-        policy, init_params = initialize_s5_agent(algorithm_config, env, init_rng)
+        policy, init_params = initialize_s5_agent(algorithm_config, env, init_rng,
+                                                   obs_dim_override=obs_dim_override)
     elif actor_type == "mlp":
-        policy, init_params = initialize_mlp_agent(algorithm_config, env, init_rng)
+        policy, init_params = initialize_mlp_agent(algorithm_config, env, init_rng,
+                                                    obs_dim_override=obs_dim_override)
     elif actor_type == "rnn":
         policy, init_params = initialize_rnn_agent(algorithm_config, env, init_rng)
     elif actor_type == "pseudo_actor_with_double_critic":
-        policy, init_params = initialize_pseudo_actor_with_double_critic(algorithm_config, env, init_rng)
+        policy, init_params = initialize_pseudo_actor_with_double_critic(algorithm_config, env, init_rng,
+                                                                          obs_dim_override=obs_dim_override)
     elif actor_type == "pseudo_actor_with_conditional_critic":
-        policy, init_params = initialize_pseudo_actor_with_conditional_critic(algorithm_config, env, init_rng)
+        policy, init_params = initialize_pseudo_actor_with_conditional_critic(algorithm_config, env, init_rng,
+                                                                               obs_dim_override=obs_dim_override)
+    elif actor_type == "pseudo_s5_actor_with_conditional_critic":
+        policy, init_params = initialize_pseudo_s5_actor_with_conditional_critic(algorithm_config, env, init_rng,
+                                                                                  obs_dim_override=obs_dim_override)
     return policy, init_params
 
-def make_train(config, env):
+def make_train(config, env, logger, progress_callback=None):
+    # Copy so the derived keys below don't overwrite a caller's own NUM_UPDATES.
+    config = copy.copy(config)
     config["NUM_ACTORS"] = env.num_agents * config["NUM_ENVS"]
     config["NUM_UPDATES"] = (
         config["TOTAL_TIMESTEPS"] // config["ROLLOUT_LENGTH"] // config["NUM_ENVS"]
@@ -50,6 +67,21 @@ def make_train(config, env):
         # INIT NETWORK
         rng, init_rng = jax.random.split(rng)
         policy, init_params = initialize_agent(config["ACTOR_TYPE"], config, env, init_rng)
+
+        # If AUGMENT_OBS_WITH_ID, each agent's obs is augmented with its one-hot agent ID.
+        # This lets the shared policy condition on identity — needed when params are reused
+        # in a context that expects aug_obs_dim
+        _augment_obs = config.get("AUGMENT_OBS_WITH_ID", False)
+        _num_game_agents = config.get("NUM_GAME_AGENTS", env.num_agents)
+
+        def maybe_augment_obs_with_agent_id(obs_dict):
+            """Optionally augment each agent's obs with its one-hot agent ID."""
+            if not _augment_obs:
+                return obs_dict
+            return {
+                agent: augment_obs_with_id(obs_dict[agent], i, _num_game_agents)
+                for i, agent in enumerate(env.agents)
+            }
 
         if config["ANNEAL_LR"]:
             tx = optax.chain(
@@ -78,13 +110,16 @@ def make_train(config, env):
             def _env_step(runner_state, unused):
                 train_state, env_state, last_obs, last_done, last_hstate, rng = runner_state
 
-                rng, act_rng = jax.random.split(rng)
+                rng, act_rng = jax.random.split(rng, 2)
 
-                last_obs_batch = batchify(last_obs, env.agents, config["NUM_ACTORS"])
+                last_obs_batch = batchify(maybe_augment_obs_with_agent_id(last_obs), env.agents, config["NUM_ACTORS"])
                 last_done_batch = batchify(last_done, env.agents, config["NUM_ACTORS"])
 
+                # Other-Play color permutation, when active, is applied by
+                # SymmetryAugmentationWrapper inside env.reset/step/get_avail_actions.
+                # See envs/common/symmetry_wrapper.py and envs/hanabi/other_play.py.
                 avail_actions = jax.vmap(env.get_avail_actions)(env_state.env_state)
-                avail_actions = jax.lax.stop_gradient(batchify(avail_actions, 
+                avail_actions = jax.lax.stop_gradient(batchify(avail_actions,
                     env.agents, config["NUM_ACTORS"]).astype(jnp.float32))
 
                 action, value, pi, new_hstate = policy.get_action_value_policy(
@@ -133,7 +168,7 @@ def make_train(config, env):
 
             # Get final value estimate for completed trajectory
             train_state, env_state, last_obs, last_done, last_hstate, rng = runner_state
-            last_obs_batch = batchify(last_obs, env.agents, config["NUM_ACTORS"])
+            last_obs_batch = batchify(maybe_augment_obs_with_agent_id(last_obs), env.agents, config["NUM_ACTORS"])
             last_obs_batch = last_obs_batch.reshape(1, config["NUM_ACTORS"], -1)
             last_done_batch = batchify(last_done, env.agents, config["NUM_ACTORS"])
             last_done_batch = last_done_batch.reshape(1, config["NUM_ACTORS"])
@@ -248,13 +283,57 @@ def make_train(config, env):
                 _update_epoch, update_state, None, config["UPDATE_EPOCHS"]
             )
             train_state = update_state[0]
-            metric = traj_batch.info
-            metric["update_steps"] = update_steps
+            def mask_and_mean(x, mask):
+                return jnp.where(mask, x, 0).sum() / jnp.maximum(1, mask.sum())
             
+            mask = traj_batch.info.get("returned_episode", jnp.ones_like(traj_batch.reward))
+            metric = jax.tree.map(lambda x: mask_and_mean(x, mask), traj_batch.info)
+            metric["update_steps"] = update_steps
+
+            def callback(metrics):
+                if logger is not None:
+                    log_metrics_intermediate(metrics, logger)
+                if progress_callback is not None:
+                    progress_callback()
+
+            # metrics: scalars. Skip the callback entirely when there is nothing
+            # to live-log or report — e.g. FCP partner training passes logger=None
+            # to avoid garbled, interleaved per-step logs under its double vmap.
+            if logger is not None or progress_callback is not None:
+                jax.experimental.io_callback(callback, None, metric)
+
             rng = update_state[-1]
             update_steps += 1
             runner_state = (train_state, env_state, last_obs, last_done, last_hstate, rng)
-            return (runner_state, update_steps), metric
+
+            # Condense metrics to per-update scalars for the scan output.
+            # Full per-timestep metrics are already logged via io_callback above.
+            # Without condensation, storing (ROLLOUT_LENGTH, NUM_ACTORS) per key
+            # per update step causes OOM for long runs (e.g. 1e9 steps).
+            mask = metric["returned_episode"]  # (ROLLOUT_LENGTH, NUM_ACTORS)
+            n_episodes = mask.sum()
+            condensed_metric = {}
+            for key, val in metric.items():
+                if key == "update_steps":
+                    condensed_metric[key] = val
+                elif key == "returned_episode":
+                    condensed_metric[key] = n_episodes.astype(jnp.float32)
+                else:
+                    # Episode-masked mean: average only over timesteps where
+                    # an episode ended (where returned_episode == True)
+                    condensed_metric[key] = jnp.where(
+                        n_episodes > 0,
+                        jnp.where(mask, val, 0.0).sum() / jnp.maximum(n_episodes, 1),
+                        0.0,
+                    )
+            # Add loss statistics from the PPO update epochs.
+            # loss_info structure: (total_loss, (value_loss, actor_loss, entropy))
+            # each with shape (UPDATE_EPOCHS, NUM_MINIBATCHES)
+            condensed_metric["value_loss"] = loss_info[1][0].mean()
+            condensed_metric["actor_loss"] = loss_info[1][1].mean()
+            condensed_metric["entropy_loss"] = loss_info[1][2].mean()
+
+            return (runner_state, update_steps), condensed_metric
 
         ckpt_and_eval_interval = config["NUM_UPDATES"] // max(1, config["NUM_CHECKPOINTS"] - 1)
         num_ckpts = config["NUM_CHECKPOINTS"]
@@ -331,38 +410,62 @@ def make_train(config, env):
 def run_ippo(config, logger):
     algorithm_config = dict(config.algorithm)
     env = make_env(algorithm_config["ENV_NAME"], algorithm_config["ENV_KWARGS"])
+
+    # Other-Play (Hu et al. 2020): wrap env so one agent sees a permuted
+    # color view. Hanabi-only: the symmetry depends on the color/rank obs
+    # layout. Generalizable to other envs by adding new EnvSymmetry impls.
+    if algorithm_config.get("USE_OTHER_PLAY", False):
+        if algorithm_config["ENV_NAME"] != "hanabi":
+            raise ValueError(
+                "USE_OTHER_PLAY currently only supports env_name='hanabi'. "
+                "Add a new EnvSymmetry subclass to use this on other envs."
+            )
+        from envs.hanabi.other_play import HanabiColorSymmetry
+        from envs.common.symmetry_wrapper import SymmetryAugmentationWrapper
+        sym = HanabiColorSymmetry(**algorithm_config["ENV_KWARGS"])
+        env = SymmetryAugmentationWrapper(env, sym)
+
     env = LogWrapper(env)
+
+    num_updates = (
+        algorithm_config["TOTAL_TIMESTEPS"] // algorithm_config["ROLLOUT_LENGTH"] // algorithm_config["NUM_ENVS"]
+    )
+    num_seeds = algorithm_config["NUM_SEEDS"]
+    pbar = tqdm(total=num_updates, desc="IPPO Training", unit="update")
+    pbar._call_count = 0
+
+    def update_progress_bar():
+        # vmap causes this to be called NUM_SEEDS times per update step
+        pbar._call_count += 1
+        if pbar._call_count % num_seeds == 0:
+            pbar.update(1)
 
     rng = jax.random.PRNGKey(algorithm_config["TRAIN_SEED"])
     rngs = jax.random.split(rng, algorithm_config["NUM_SEEDS"])
-    
+
     with jax.disable_jit(False):
-        train_jit = jax.jit(jax.vmap(make_train(algorithm_config, env)))
+        train_jit = jax.jit(jax.vmap(make_train(algorithm_config, env, logger, progress_callback=update_progress_bar)))
         out = train_jit(rngs)
 
-    log_metrics(config, out, logger)
+    pbar.close()
+
+    # option for if you want to disable intermediate metrics logging
+    log_artifacts(config, out, logger)
+
     return out
 
-def log_metrics(config, out, logger):
-    '''Save train run output and log to wandb as artifact.'''    
-    train_metrics = out["metrics"]
-    metric_names = get_metric_names(config["ENV_NAME"])
-    train_stats = get_stats(train_metrics, metric_names)
-
-    # each key in train_stats is a metric name, and the value is an array of shape (num_seeds, num_updates, num_agents_per_game)
-    # where the last dimension contains the mean and std of the metric
-    train_stats = {k: np.mean(np.array(v), axis=0) for k, v in train_stats.items()}
-
-    # Log metrics for each update step
-    num_updates = train_metrics["returned_episode"].shape[1] # shape is (num_seeds, num_updates, rollout_len, num_envs*num_agents_per_game)
-    for step in range(num_updates):
-        for stat_name, stat_data in train_stats.items():
-            # second dimension contains the mean and std of the metric
-            stat_mean = stat_data[step, 0]
-            logger.log_item(f"Train/{stat_name}", stat_mean, train_step=step, commit=True)
-
+def log_metrics_intermediate(train_stats, logger):
+    # Log metrics for one update step
+    step = int(np.array(train_stats.pop("update_steps")))
+    
+    metric_names = [k for k in train_stats if k != "returned_episode"]
+    for stat_name in metric_names:        
+        stat_mean = float(np.array(train_stats[stat_name]))
+        logger.log_item(f"Train/{stat_name}", stat_mean, train_step=step, commit=True)
     logger.commit()
 
+def log_artifacts(config, out, logger):
+    '''Save train run output and log to wandb as artifact.'''    
     # save artifacts
     savedir = hydra.core.hydra_config.HydraConfig.get().runtime.output_dir
     out_savepath = save_train_run(out, savedir, savename="saved_train_run")
@@ -371,18 +474,3 @@ def log_metrics(config, out, logger):
         # Cleanup locally logged out file
     if not config["local_logger"]["save_train_out"]:
         shutil.rmtree(out_savepath)
-   
-    # # Generate matplotlib plots # TODO: remove this code after creating the demo notebook
-    # metric_names = get_metric_names(config.algorithm["ENV_NAME"])
-    # all_stats = get_stats(out["metrics"], metric_names)
-    # figures, _ = plot_train_metrics(all_stats, 
-    #                                 config.algorithm["ROLLOUT_LENGTH"], 
-    #                                 config.algorithm["NUM_ENVS"],
-    #                                 savedir=savedir if config["local_logger"]["save_figures"] else None,
-    #                                 savename="ippo_train_metrics",
-    #                                 show_plots=False
-    #                                 )
-    
-    # # Log plots to wandb
-    # for stat_name, fig in figures.items():
-    #     logger.log({f"train_metrics/{stat_name}": fig})

@@ -15,7 +15,7 @@ ENT_COEF: 0.01
 VF_COEF: 0.5
 MAX_GRAD_NORM: 1.0
 ANNEAL_LR: false
-ACTOR_TYPE: actor_with_conditional_critic
+ACTOR_TYPE: mlp # choices: [mlp, s5] # architecture of the confederate and BR conditional-critic policies; s5 requires the S5_* hyperparameters to be set
 NUM_ARGMAX_ROLLOUT_EPS: 20
 COMEDI_ALPHA: 1.0
 COMEDI_BETA: 0.5

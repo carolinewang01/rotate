@@ -1,0 +1,26 @@
+# Cross-play (XP) matrix over the held-out evaluation set: rows are the teammates
+# of global_heldout_settings.yaml, columns their best responses from
+# global_heldout_xp_br.yaml, so cell [i, i] is teammate i with its own BR.
+#
+# Fetch the (large) BR checkpoints first, and delete them afterwards:
+#   python scripts/download_heldout_br.py --task lbf
+#   PYTHONPATH=. python evaluation/run.py -cn heldout_xp_eval_set task=lbf
+#   python scripts/download_heldout_br.py --task lbf --cleanup
+defaults:
+  - task: lbf
+  - global_heldout_settings # held-out teammate set + eval settings
+  - global_heldout_xp_br # best responses, aligned to the held-out set
+  - hydra: hydra_simple
+  - _self_
+
+ENV_NAME: ${task.ENV_NAME}
+ENV_KWARGS: ${task.ENV_KWARGS}
+TASK_NAME: ${task.TASK_NAME}
+
+global_heldout_settings:
+  # Off: this would normalize each row by its performance bounds, whereas the XP
+  # tables are normalized per column, post-hoc, by vis/heldout_xp_tables.py.
+  NORMALIZE_RETURNS: false
+
+label: ""
+name: ${TASK_NAME}/heldout_xp_matrix/${label}

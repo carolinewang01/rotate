@@ -22,7 +22,7 @@ name: ${TASK_NAME}/${algorithm.ALG}/${label}
 # wandb settings
 logger: 
   project: open-ended-aht
-  entity: aht-project
+  entity: ${oc.env:WANDB_ENTITY,null}
   tags: 
     - ${algorithm.ALG}
     - ${TASK_NAME}

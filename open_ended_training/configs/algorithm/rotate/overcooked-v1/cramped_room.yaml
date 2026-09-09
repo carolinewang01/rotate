@@ -5,8 +5,9 @@ defaults:
 TIMESTEPS_PER_ITER_PARTNER: 6e6
 TIMESTEPS_PER_ITER_EGO: 2e6
 NUM_OPEN_ENDED_ITERS: 30
-REGRET_SP_WEIGHT: 3.0 # weight on the SP term in the perstep regret loss
-LR: 1e-4
+LAMBDA_1: 4.0 # weight on the BR return from XP term in the perstep regret loss
+LAMBDA_2: 4.0 # weight on the BR return from SP term in the perstep regret loss
+LR: 0.0001
 NUM_MINIBATCHES: 8
 CLIP_EPS: 0.2
 ENT_COEF: 0.01
@@ -21,7 +22,3 @@ EGO_ARGS:
   S5_SSM_SIZE: 128
   S5_ACTOR_CRITIC_HIDDEN_DIM: 1024
   FC_N_LAYERS: 3
-PRETRAIN_ARGS:
-  TOTAL_TIMESTEPS: 1e6 # timesteps to split between IPPO partners
-  NUM_AGENTS: 3 # number of IPPO partners to pretrain
-  NUM_CHECKPOINTS: 2 # number of checkpoints to save for each IPPO partner

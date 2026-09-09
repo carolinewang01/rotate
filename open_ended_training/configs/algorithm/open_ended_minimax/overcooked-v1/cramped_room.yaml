@@ -5,10 +5,10 @@ defaults:
 TIMESTEPS_PER_ITER_PARTNER: 6e6 # per iter of open-ended training, divided between all partner seeds
 TIMESTEPS_PER_ITER_EGO: 2e6
 NUM_OPEN_ENDED_ITERS: 30
-LR: .0001
+LR: 0.0001
 NUM_MINIBATCHES: 8
-CLIP_EPS: 0.2
-ENT_COEF: 0.01
+CLIP_EPS: 0.1
+ENT_COEF: 0.1
 ANNEAL_LR: true
 EGO_ARGS:
   LR: 5e-5

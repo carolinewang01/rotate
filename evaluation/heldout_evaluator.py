@@ -27,6 +27,40 @@ from envs.log_wrapper import LogWrapper
 from envs.overcooked_v1.augmented_layouts import augmented_layouts
 
 
+class ObsTruncatingPolicyWrapper:
+    '''Wraps a policy trained on a base env so it can act in a belief-augmented
+    env (e.g. lbf-fov-2-grounded): truncates the obs to the base env's obs dim
+    and unwraps the belief wrapper's state so heuristic policies see the raw
+    env state.
+    '''
+    def __init__(self, policy, base_obs_dim):
+        self.policy = policy
+        self.base_obs_dim = base_obs_dim
+
+    def _adapt(self, obs, env_state):
+        from envs.lbf.belief_wrapper import BeliefWrappedState
+        obs = obs[..., :self.base_obs_dim]
+        if env_state is not None and isinstance(env_state.env_state, BeliefWrappedState):
+            # env_state is a LogEnvState wrapping a BeliefWrappedState
+            env_state = env_state.replace(env_state=env_state.env_state.env_state)
+        return obs, env_state
+
+    def get_action(self, params, obs, done, avail_actions, hstate, rng,
+                   env_state=None, aux_obs=None, test_mode=False):
+        obs, env_state = self._adapt(obs, env_state)
+        return self.policy.get_action(params, obs, done, avail_actions, hstate, rng,
+                                      env_state=env_state, aux_obs=aux_obs, test_mode=test_mode)
+
+    def init_hstate(self, batch_size, aux_info=None):
+        return self.policy.init_hstate(batch_size, aux_info)
+
+
+def wrap_heldout_agents_for_augmented_obs(heldout_agents, base_obs_dim):
+    '''Wrap each heldout agent's policy with ObsTruncatingPolicyWrapper.'''
+    return {name: (ObsTruncatingPolicyWrapper(policy, base_obs_dim), params, test_mode, bounds)
+            for name, (policy, params, test_mode, bounds) in heldout_agents.items()}
+
+
 def extract_params(params, init_params, idx_labels=None):
     '''params is a pytree of n model checkpoints, where each leaf has an unknown number 
     of checkpoint dimensions, and the last dimension corresponds to the layer dimension. 
@@ -115,7 +149,7 @@ def load_heldout_set(heldout_config, env, task_name, env_kwargs, rng):
             performance_bounds_list = extract_performance_bounds(agent_config, len(params_list))
 
         # Load non-RL-based heuristic agents
-        elif task_name == 'lbf':
+        elif 'lbf' in task_name:
             performance_bounds = agent_config.get("performance_bounds", None)
             if agent_config["actor_type"] == 'random_agent':
                 policy = LBFRandomPolicyWrapper(using_log_wrapper=True)

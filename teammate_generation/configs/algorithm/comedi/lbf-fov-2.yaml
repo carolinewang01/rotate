@@ -1,0 +1,30 @@
+defaults:
+  - comedi/_base_
+  - _self_ # values from this file override the values from the base file
+
+# Base hparams follow comedi/lbf.yaml; only recurrence
+# settings below are specific to this partially-observable variant. S5 sizes
+# match rotate/lbf-fov-2.yaml's confederate/BR.
+TOTAL_TIMESTEPS_PER_ITERATION: 3.3e7
+PARTNER_POP_SIZE: 10
+LR: 5e-4
+UPDATE_EPOCHS: 15
+CLIP_EPS: 0.3
+ENT_COEF: 0.03
+COMEDI_ALPHA: 0.6 # weight on XP return
+COMEDI_BETA: 1.0 # weight on SXP return
+ACTOR_TYPE: s5 # confederate/BR use S5 recurrent conditional-critic policies
+S5_D_MODEL: 64
+S5_SSM_SIZE: 64
+S5_ACTOR_CRITIC_HIDDEN_DIM: 256
+FC_N_LAYERS: 3
+ego_train_algorithm:
+  TOTAL_TIMESTEPS: 3e7
+  LR: 5e-5
+  ENT_COEF: 1e-4
+  CLIP_EPS: 0.1
+  ANNEAL_LR: false
+  S5_D_MODEL: 64
+  S5_SSM_SIZE: 64
+  S5_ACTOR_CRITIC_HIDDEN_DIM: 256
+  FC_N_LAYERS: 3

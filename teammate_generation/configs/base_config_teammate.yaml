@@ -9,6 +9,7 @@ ENV_NAME: ${task.ENV_NAME}
 ENV_KWARGS: ${task.ENV_KWARGS}
 ROLLOUT_LENGTH: ${task.ROLLOUT_LENGTH}
 TASK_NAME: ${task.TASK_NAME}
+EGO_INDICES: ${oc.select:task.EGO_INDICES,null}
 
 # training settings
 train_ego: true # whether to train the ego agent
@@ -22,6 +23,7 @@ algorithm:
   ENV_NAME: ${ENV_NAME}
   ENV_KWARGS: ${ENV_KWARGS}
   ROLLOUT_LENGTH: ${ROLLOUT_LENGTH}
+  EGO_INDICES: ${EGO_INDICES}
   # ego training settings
   ego_train_algorithm:
     NUM_EGO_TRAIN_SEEDS: 1 # per seed of teammate generation
@@ -30,6 +32,7 @@ algorithm:
     ENV_NAME: ${ENV_NAME}
     ENV_KWARGS: ${ENV_KWARGS}
     ROLLOUT_LENGTH: ${ROLLOUT_LENGTH}
+    EGO_INDICES: ${EGO_INDICES}
 
 label: "default_label"
 name: ${TASK_NAME}/${algorithm.ALG}/${label}
@@ -37,7 +40,7 @@ name: ${TASK_NAME}/${algorithm.ALG}/${label}
 # wandb settings
 logger: 
   project: open-ended-aht
-  entity: aht-project
+  entity: ${oc.env:WANDB_ENTITY,null}
   tags: 
     - ${algorithm.ALG}
     - ${TASK_NAME}
@@ -45,10 +48,10 @@ logger:
     - ${label}
   mode: online # options: online, offline, disabled
   verbose: false
-  log_train_out: true # whether to log the out dictionary
-  log_eval_out: true # whether to log the eval metrics
+  log_train_out: false # whether to log the out dictionary
+  log_eval_out: false # whether to log the eval metrics
 
 # Local logger
 local_logger:
-  save_train_out: true
-  save_eval_out: true
+  save_train_out: false
+  save_eval_out: false

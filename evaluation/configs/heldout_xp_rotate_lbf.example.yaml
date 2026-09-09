@@ -1,0 +1,60 @@
+# EXAMPLE cross-play (XP) matrix config: a homogeneous row set (teammates /
+# confederates) x a homogeneous column set (best-responses), paired index-for-index
+# so the diagonal cell [i, i] is each row agent with its own column agent.
+#
+# This is a TEMPLATE. Copy it and set `run_path` to your own saved_train_run dir.
+#
+# Self-contained on purpose: it does NOT include global_heldout_settings.yaml
+# (that file is marked DO-NOT-MODIFY and its heldout_set would pollute this run
+# with the standard eval teammates). We define the settings + both agent sets inline.
+#
+# NORMALIZE_RETURNS is off; downstream analysis (vis/plot_xp_matrix.py) normalizes
+# each row by its diagonal (own-column-agent return) post-hoc.
+#
+# Fast path: scripts/fast_xp_matrix.py vmaps this eval (compile once) when BOTH
+# sets are homogeneous (one shared policy + stackable params), which is the case
+# here. For heterogeneous / heuristic agents use evaluation/generate_xp_matrix.py
+# (double loop). Run: PYTHONPATH=<repo> python evaluation/run.py -cn <this_config>
+defaults:
+  - task: lbf
+  - hydra: hydra_simple
+  - _self_
+
+ENV_NAME: ${task.ENV_NAME}
+ENV_KWARGS: ${task.ENV_KWARGS}
+TASK_NAME: ${task.TASK_NAME}
+
+global_heldout_settings:
+  EVAL_SEED: 34957
+  MAX_EPISODE_STEPS: ${task.ROLLOUT_LENGTH}
+  NUM_EVAL_EPISODES: 64
+  AGGREGATE_STAT: mean
+  NORMALIZE_RETURNS: false
+
+# TODO: point this at your own run. Same path is used for both agent sets; the
+# custom_loader + ckpt_key select which network set to pull.
+run_path: /path/to/your/rotate/run/saved_train_run
+
+heldout_set:
+  lbf:
+    # Row set: confederate teammates (final_params_conf). Homogeneous architecture.
+    rotate_conf:
+      path: ${run_path}
+      actor_type: actor_with_double_critic   # ActorWithDoubleCriticPolicy
+      ckpt_key: final_params_conf
+      custom_loader: {name: open_ended, type: partner}   # any non-"ego" type selects teammate_outs
+      idx_list: [[0, 0], [0, 1], [0, 2], [0, 3], [0, 4]]  # [seed, iter]; extend to all iters
+
+best_response_set:
+  lbf:
+    # Column set: best-responses (final_params_br), aligned to the row set by
+    # identical [seed, iter] indices. Homogeneous architecture.
+    rotate_br:
+      path: ${run_path}
+      actor_type: mlp                        # MLPActorCriticPolicy
+      ckpt_key: final_params_br
+      custom_loader: {name: open_ended, type: partner}
+      idx_list: [[0, 0], [0, 1], [0, 2], [0, 3], [0, 4]]
+
+label: "example"
+name: ${TASK_NAME}/heldout_xp_matrix/${label}

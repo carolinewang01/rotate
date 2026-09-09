@@ -6,7 +6,8 @@ TIMESTEPS_PER_ITER_PARTNER: 5e5 # per iter of open-ended training, divided betwe
 TIMESTEPS_PER_ITER_EGO: 2e4
 NUM_OPEN_ENDED_ITERS: 5
 NUM_CHECKPOINTS: 5 # per iter of open-ended training
-REGRET_SP_WEIGHT: 2.0 # weight on the SP term in the perstep regret loss
+LAMBDA_1: 2.0 # weight on the BR return from XP term in the perstep regret loss
+LAMBDA_2: 2.0 # weight on the BR return from SP term in the perstep regret loss
 LR: 1e-4
 CLIP_EPS: 0.1
 ENT_COEF: 0.01
@@ -22,7 +23,3 @@ EGO_ARGS:
   S5_SSM_SIZE: 16 # 128
   S5_ACTOR_CRITIC_HIDDEN_DIM: 64 # 1024
   FC_N_LAYERS: 2 # 3
-PRETRAIN_ARGS:
-  TOTAL_TIMESTEPS: 1e5 # timesteps to split between IPPO partners
-  NUM_AGENTS: 3 # number of IPPO partners to pretrain
-  NUM_CHECKPOINTS: 2 # number of checkpoints to save for each IPPO partner
