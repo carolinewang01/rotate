@@ -12,7 +12,7 @@ Two shortcuts apply throughout:
 ```bash
 git clone <repo-url> && cd rotate
 conda create -n oeaht python=3.11 && conda activate oeaht
-pip install -r requirements.txt          # see install_instructions.md for the JAX/CUDA pairing
+pip install -r requirements.txt          # see docs/install_instructions.md for the JAX/CUDA pairing
 export PYTHONPATH=$PWD
 export CUDA_VISIBLE_DEVICES=0 XLA_PYTHON_CLIENT_PREALLOCATE=false
 python scripts/download_results.py       # results/ and eval_teammates/ from the HF dataset carolinewang01/rotate (~2.7 GB)

@@ -11,7 +11,7 @@ This is the official repository for the paper "ROTATE: Regret-driven Open-ended 
 
 > **Note:** This repository exists only to reproduce the results in the ROTATE paper and is not actively maintained. If you want to use the algorithms, environments, teammates, or training infrastructure for your own research, please use our [JaxAHT](https://github.com/LARG/jax-aht) codebase instead, which builds on this code and is meant for general use.
 
-**Updates 9/8/26:** the ROTATE algorithm, experiment launchers, and published results have been updated, and every figure and table in the paper can be regenerated from the released runs. See [CHANGELOG.md](CHANGELOG.md) for what changed and [docs/reproducibility.md](docs/reproducibility.md) for the figure-by-figure reproduction guide.
+**Updates 9/8/26:** the ROTATE algorithm, experiment launchers, and published results have been updated, and every figure and table in the paper can be regenerated from the released runs. See [docs/CHANGELOG.md](docs/CHANGELOG.md) for what changed and [docs/reproducibility.md](docs/reproducibility.md) for the figure-by-figure reproduction guide.
 
 If you find this project useful, please cite the paper:
 ```bibtex
@@ -50,7 +50,7 @@ If you find this project useful, please cite the paper:
 
 ## 🚀 Installation Guide
 
-Follow the instructions at `install_instructions.md` to install the necessary libraries. All commands below are run from the repository root with `PYTHONPATH=$PWD`.
+Follow the instructions at [docs/install_instructions.md](docs/install_instructions.md) to install the necessary libraries. All commands below are run from the repository root with `PYTHONPATH=$PWD`.
 
 Evaluating trained agents against the heldout evaluation set (referred to as $\Pi^\text{eval}$ in the paper) requires the evaluation agents, and reproducing the plots from the paper requires the evaluated paper runs. Both are fetched from the Hugging Face dataset [`carolinewang01/rotate`](https://huggingface.co/datasets/carolinewang01/rotate):
 ```bash
